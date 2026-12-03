@@ -45,6 +45,7 @@ function demo(fn,a){
   if(fn==='cc_create'){out=String(Math.floor(1e11+Math.random()*9e11));db[out]={id:out,item:a.p_item,status:'접수',lat:null,lng:null,updated_at:new Date().toISOString()}}
   if(fn==='cc_update'){const p=db[a.p_id];p.status=a.p_status;p.lat=a.p_lat;p.lng=a.p_lng;p.updated_at=new Date().toISOString()}
   if(fn==='cc_delete')delete db[a.p_id];
+  if(fn==='cc_eta')db[a.p_id].eta=a.p_eta;
   localStorage.setItem('ccbari',JSON.stringify(db));return out;
 }
 async function api(fn,args){
@@ -53,6 +54,17 @@ async function api(fn,args){
   const t=await r.text();
   if(!r.ok)throw Error(t.includes('bad pin')?'암호가 틀렸어요':'서버 오류가 났어요');
   return t?JSON.parse(t):null;
+}
+
+const PHONES='ccbari_phones';
+function phones(){try{return JSON.parse(localStorage.getItem(PHONES))||{}}catch(e){return {}}}
+function setPhone(id,num){try{const all=phones();if(num)all[id]=num;else delete all[id];localStorage.setItem(PHONES,JSON.stringify(all))}catch(e){}}
+const MESSAGES={'접수':'택배가 접수됐어요.','출발':'택배가 출발했어요.','배송예정':'택배 배송 예정 안내예요.','도착':'택배가 도착했어요.'};
+function smsHref(num,id,status,eta){
+  const link=location.href.split('#')[0]+'#'+id;
+  const when=status==='배송예정'&&eta?`\n도착 예정: ${eta}`:'';
+  const body=`[CC바리통운] ${MESSAGES[status]}${when}\n운송장 ${fmt(id)}\n배송 조회: ${link}`;
+  return `sms:${num}?&body=${encodeURIComponent(body)}`;
 }
 
 function reset(){
@@ -91,8 +103,8 @@ function track(id,result){
       const p=(await api('cc_get',{p_id:id}))[0];
       if(mine!==screen||!state.isConnected)return;
       if(!p){state.textContent='없는 운송장번호예요.';box.hidden=true;return}
-      const has=p.lat!=null&&p.status==='배송중';
-      state.textContent=`${p.item} · ${p.status}`+(has?` · ${new Date(p.updated_at).toLocaleTimeString('ko-KR')} 위치`:p.status==='배송중'?' · 기사 위치를 기다리는 중':'');
+      const has=p.lat!=null&&p.status!=='도착';
+      state.textContent=`${p.item} · ${p.status}`+(p.status==='배송예정'&&p.eta?` · 도착 예정 ${p.eta}`:'')+(has?` · ${new Date(p.updated_at).toLocaleTimeString('ko-KR')} 위치`:'');
       box.hidden=!has;
       if(has)showMap(box,p.lat,p.lng);
     }catch(e){state.textContent=e.message||'연결할 수 없어요.'}
@@ -119,10 +131,10 @@ async function admin(sms){
     e.preventDefault();submit.disabled=true;
     try{
       const id=await api('cc_create',{p_pin:pin,p_item:item.value});
-      const link=location.href.split('#')[0]+'#'+id;
-      const body=`[CC바리통운] 택배가 접수됐어요. 운송장 ${fmt(id)}\n배송 조회: ${link}`;
-      // 전화번호는 서버에 저장하지 않고 문자 앱에만 넘깁니다
-      admin({id,href:`sms:${phone.value.replace(/[^\d+]/g,'')}?&body=${encodeURIComponent(body)}`});
+      // 전화번호는 서버에 보내지 않고 관리자 폰에만 저장합니다
+      const num=phone.value.replace(/[^\d+]/g,'');
+      setPhone(id,num);
+      admin({id,href:smsHref(num,id,'접수')});
     }catch(x){err.textContent=x.message;submit.disabled=false}
   };
   view.append(form);
@@ -140,7 +152,7 @@ async function admin(sms){
       del.onclick=async()=>{
         if(!confirm(`${p.item} (${fmt(p.id)}) 항목을 삭제할까요?`))return;
         del.disabled=true;
-        try{await api('cc_delete',{p_pin:pin,p_id:p.id});row.remove()}
+        try{await api('cc_delete',{p_pin:pin,p_id:p.id});setPhone(p.id);row.remove()}
         catch(x){del.disabled=false;alert(x.message)}
       };
       box.append(row);
@@ -149,25 +161,64 @@ async function admin(sms){
 }
 function drive(p){
   reset();const mine=screen;
-  const info=el('p',{textContent:`${p.item} · ${p.status}`}),box=el('div',{id:'map',hidden:true});
-  let last=0,pos=null,done=false,queue=Promise.resolve();
-  const send=(status,lat,lng)=>queue=queue.then(()=>api('cc_update',{p_pin:pin,p_id:p.id,p_status:status,p_lat:lat,p_lng:lng})).catch(x=>{info.textContent=x.message});
-  const start=el('button',{className:'pri',textContent:'🚚 배송 시작 (내 GPS 공유)'});
-  start.onclick=()=>{
-    if(!navigator.geolocation){info.textContent='이 브라우저는 GPS를 지원하지 않아요.';return}
-    start.disabled=true;done=false;info.textContent='GPS 찾는 중…';
-    watch=navigator.geolocation.watchPosition(g=>{
-      if(done||mine!==screen)return;
-      pos=g.coords;box.hidden=false;showMap(box,pos.latitude,pos.longitude);
-      if(Date.now()-last<5000)return;
-      last=Date.now();info.textContent='위치 공유 중. 이 화면을 켜 두세요.';
-      send('배송중',pos.latitude,pos.longitude);
-    },()=>{info.textContent='위치 권한을 허용하고 휴대폰 GPS를 켜 주세요.';start.disabled=false;navigator.geolocation.clearWatch(watch);watch=null},{enableHighAccuracy:true});
+  let status=p.status,last=0,pos=null,queue=Promise.resolve();
+  const info=el('p'),note=el('p',{className:'sub'}),gps=el('p',{className:'sub'}),box=el('div',{id:'map',hidden:true});
+  const phone=el('input',{type:'tel',placeholder:'고객 휴대전화 번호',value:phones()[p.id]||''});
+  const eta=el('input',{placeholder:'배송예정 시간 (예: 오늘 오후 6시)',maxLength:30,value:p.eta||''});
+  const sms=el('a',{className:'btn pri'});
+  const show=()=>{
+    info.textContent=`${p.item} · 현재 상태: ${status}`;
+    sms.textContent=`📩 '${status}' 문자 보내기`;
   };
-  const stop=async status=>{done=true;await send(status,null,null);if(mine===screen)admin()};
-  view.append(el('div',{className:'card'},el('div',{className:'num',textContent:fmt(p.id)}),info,box,start,
-    el('button',{textContent:'배송 완료 (위치 공유 끝)',onclick:()=>stop('배송완료')}),
-    el('button',{textContent:'← 목록 (위치 공유 중지)',onclick:()=>stop(p.status==='배송완료'?'배송완료':'접수')})));
+  sms.onclick=e=>{
+    const num=phone.value.replace(/[^\d+]/g,'');
+    if(!num){e.preventDefault();note.textContent='고객 휴대전화 번호를 입력해 주세요.';return}
+    setPhone(p.id,num);sms.href=smsHref(num,p.id,status,eta.value.trim());
+  };
+  sms.href='#'+p.id;
+  // 서버 저장은 순서대로 처리
+  const send=()=>{
+    const s=status,c=s==='출발'||s==='배송예정'?pos:null;
+    queue=queue.then(()=>api('cc_update',{p_pin:pin,p_id:p.id,p_status:s,p_lat:c?c.latitude:null,p_lng:c?c.longitude:null}))
+      .then(()=>true,x=>{note.textContent=x.message;return false});
+    return queue;
+  };
+  const stopGps=()=>{if(watch!==null){navigator.geolocation.clearWatch(watch);watch=null}pos=null;box.hidden=true;gps.textContent=''};
+  const startGps=()=>{
+    if(watch!==null)return;
+    if(!navigator.geolocation){gps.textContent='이 브라우저는 GPS를 지원하지 않아요.';return}
+    gps.textContent='GPS 찾는 중…';
+    watch=navigator.geolocation.watchPosition(g=>{
+      if(mine!==screen||watch===null)return;
+      pos=g.coords;box.hidden=false;showMap(box,pos.latitude,pos.longitude);
+      gps.textContent='위치 공유 중. 이 화면을 켜 두세요.';
+      if(Date.now()-last<5000)return;
+      last=Date.now();send();
+    },()=>{stopGps();gps.textContent='위치 권한을 허용하고 휴대폰 GPS를 켠 뒤 상태 버튼을 다시 눌러 주세요.'},{enableHighAccuracy:true});
+  };
+  const set=async next=>{
+    status=next;note.textContent='저장 중…';
+    if(next==='도착')stopGps();
+    if(next==='배송예정'){
+      try{await api('cc_eta',{p_pin:pin,p_id:p.id,p_eta:eta.value.trim()})}catch(x){note.textContent=x.message;return}
+    }
+    if(!await send())return;
+    if(mine!==screen)return;
+    p.status=next;show();note.textContent=`'${next}' 설정 완료. 문자 보내기를 눌러 알려 주세요.`;
+    if(next!=='도착')startGps();
+  };
+  const back=async()=>{
+    stopGps();
+    if(status!=='접수')await send();
+    if(mine===screen)admin();
+  };
+  show();
+  view.append(el('div',{className:'card'},el('div',{className:'num',textContent:fmt(p.id)}),info,box,
+    el('button',{textContent:'🚚 출발',onclick:()=>set('출발')}),
+    eta,el('button',{textContent:'🕒 배송예정',onclick:()=>set('배송예정')}),
+    el('button',{textContent:'📦 도착 (위치 공유 끝)',onclick:()=>set('도착')}),
+    gps,note,phone,sms,
+    el('button',{textContent:'← 목록 (위치 공유 중지)',onclick:back})));
 }
 
 // 숨김 버튼: 맨 위 회사 이름을 3초 안에 5번 누르기
