@@ -24,7 +24,6 @@ button,.btn{font-weight:700;cursor:pointer}
 <header id="logo">CC바리통운</header>
 <main>
 <div id="view"></div>
-<p class="sub">놀이용 가상 택배 서비스입니다.</p>
 </main>
 <script>
 // Supabase 연결 값 (publishable 키는 공개용)
@@ -120,7 +119,7 @@ async function admin(sms){
     try{
       const id=await api('cc_create',{p_pin:pin,p_item:item.value});
       const link=location.href.split('#')[0]+'#'+id;
-      const body=`[CC바리통운 놀이] 택배가 접수됐어요. 운송장 ${fmt(id)}\n배송 조회: ${link}`;
+      const body=`[CC바리통운] 택배가 접수됐어요. 운송장 ${fmt(id)}\n배송 조회: ${link}`;
       // 전화번호는 서버에 저장하지 않고 문자 앱에만 넘깁니다
       admin({id,href:`sms:${phone.value.replace(/[^\d+]/g,'')}?&body=${encodeURIComponent(body)}`});
     }catch(x){err.textContent=x.message;submit.disabled=false}
