@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CC바리통운 (놀이용)</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+*{box-sizing:border-box;margin:0}
+body{background:#f2f4f7;color:#172033;font:16px/1.5 system-ui,sans-serif}
+header{background:#14532d;color:#fff;padding:16px;text-align:center;font-size:22px;font-weight:800;user-select:none;-webkit-user-select:none}
+main{max-width:480px;margin:auto;padding:14px}
+.card{background:#fff;border-radius:14px;padding:14px;margin-bottom:12px;border:1px solid #dde2ea}
+input,button,.btn{display:block;width:100%;font:inherit;padding:12px;border-radius:10px;border:1px solid #cbd2dc;margin-bottom:8px;background:#fff;color:#172033;text-align:center;text-decoration:none}
+button,.btn{font-weight:700;cursor:pointer}
+.pri{background:#15803d;border-color:#15803d;color:#fff}
+#map{height:320px;border-radius:10px;background:#e5e7eb;margin-top:8px}
+.sub{color:#667085;font-size:13px}
+.num{font:700 20px ui-monospace,monospace}
+</style>
+</head>
+<body>
+<header id="logo">CC바리통운</header>
+<main>
+<div id="view"></div>
+<p class="sub">놀이용 가상 택배 서비스입니다.</p>
+</main>
+<script>
+// Supabase 연결 값 (publishable 키는 공개용)
+const SUPABASE_URL='https://pncyaomrhqxfubttkqze.supabase.co';
+const SUPABASE_KEY='sb_publishable_9erSzlX7vkTpEGvkbZFKZg_pseNucBW';
+const DEMO=!SUPABASE_URL||!SUPABASE_KEY;
+const view=document.getElementById('view');
+let pin='',timer=null,watch=null,map=null,marker=null,screen=0;
+
+function el(tag,props,...kids){const e=document.createElement(tag);Object.assign(e,props||{});e.append(...kids.filter(k=>k!=null));return e}
+const fmt=n=>n.replace(/(\d{4})(?=\d)/g,'$1-');
+
+function demo(fn,a){
+  const db=JSON.parse(localStorage.getItem('ccbari')||'{}');
+  if(fn!=='cc_get'&&a.p_pin!=='0000')throw Error('암호가 틀렸어요');
+  let out=null;
+  if(fn==='cc_get')out=db[a.p_id]?[db[a.p_id]]:[];
+  if(fn==='cc_list')out=Object.values(db).reverse();
+  if(fn==='cc_create'){out=String(Math.floor(1e11+Math.random()*9e11));db[out]={id:out,item:a.p_item,status:'접수',lat:null,lng:null,updated_at:new Date().toISOString()}}
+  if(fn==='cc_update'){const p=db[a.p_id];p.status=a.p_status;p.lat=a.p_lat;p.lng=a.p_lng;p.updated_at=new Date().toISOString()}
+  localStorage.setItem('ccbari',JSON.stringify(db));return out;
+}
+async function api(fn,args){
+  if(DEMO)return demo(fn,args);
+  const r=await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`,{method:'POST',headers:{apikey:SUPABASE_KEY,'Content-Type':'application/json'},body:JSON.stringify(args)});
+  const t=await r.text();
+  if(!r.ok)throw Error(t.includes('bad pin')?'암호가 틀렸어요':'서버 오류가 났어요');
+  return t?JSON.parse(t):null;
+}
+
+function reset(){
+  screen++;clearInterval(timer);
+  if(watch!==null){navigator.geolocation.clearWatch(watch);watch=null}
+  if(map){map.remove();map=null;marker=null}
+  view.textContent='';
+}
+function showMap(box,lat,lng){
+  if(!window.L){box.textContent=`지도를 불러오지 못했어요. 위치: ${lat.toFixed(5)}, ${lng.toFixed(5)}`;return}
+  if(!map){
+    map=L.map(box).setView([lat,lng],16);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap'}).addTo(map);
+    marker=L.marker([lat,lng],{icon:L.divIcon({html:'<div style="font-size:30px">🚚</div>',className:'',iconSize:[34,34]})}).addTo(map);
+  }else{marker.setLatLng([lat,lng]);map.panTo([lat,lng])}
+}
+
+function customer(start){
+  reset();
+  const input=el('input',{placeholder:'운송장번호 12자리',inputMode:'numeric',value:start?fmt(start):''});
+  const result=el('div');
+  const form=el('form',{className:'card'},input,el('button',{className:'pri',textContent:'배송 조회'}));
+  form.onsubmit=e=>{e.preventDefault();track(input.value.replace(/\D/g,''),result)};
+  view.append(form,result);
+  if(start)track(start,result);
+}
+function track(id,result){
+  clearInterval(timer);if(map){map.remove();map=null;marker=null}
+  result.textContent='';
+  const state=el('div',{textContent:'조회 중…'}),box=el('div',{id:'map',hidden:true});
+  result.append(el('div',{className:'card'},el('div',{className:'num',textContent:fmt(id)}),state,box));
+  const mine=screen;let busy=false;
+  const load=async()=>{
+    if(busy)return;busy=true;
+    try{
+      const p=(await api('cc_get',{p_id:id}))[0];
+      if(mine!==screen||!state.isConnected)return;
+      if(!p){state.textContent='없는 운송장번호예요.';box.hidden=true;return}
+      const has=p.lat!=null&&p.status==='배송중';
+      state.textContent=`${p.item} · ${p.status}`+(has?` · ${new Date(p.updated_at).toLocaleTimeString('ko-KR')} 위치`:p.status==='배송중'?' · 기사 위치를 기다리는 중':'');
+      box.hidden=!has;
+      if(has)showMap(box,p.lat,p.lng);
+    }catch(e){state.textContent=e.message||'연결할 수 없어요.'}
+    finally{busy=false}
+  };
+  load();timer=setInterval(load,5000);
+}
+
+function login(){
+  reset();
+  const input=el('input',{type:'password',placeholder:'관리자 암호'}),err=el('p',{className:'sub'});
+  const form=el('form',{className:'card'},el('b',{textContent:'관리자'}),input,el('button',{className:'pri',textContent:'들어가기'}),err);
+  form.onsubmit=async e=>{e.preventDefault();pin=input.value;try{await api('cc_list',{p_pin:pin});admin()}catch(x){err.textContent=x.message}};
+  view.append(form,el('button',{textContent:'← 고객 화면',onclick:()=>customer()}));
+}
+async function admin(sms){
+  reset();const mine=screen;
+  const item=el('input',{placeholder:'물건 이름',required:true,maxLength:20});
+  const phone=el('input',{placeholder:'고객 휴대전화 번호',type:'tel',required:true});
+  const err=el('p',{className:'sub'});
+  const submit=el('button',{className:'pri',textContent:'접수'});
+  const form=el('form',{className:'card'},el('b',{textContent:'택배 접수'}),item,phone,submit,err);
+  form.onsubmit=async e=>{
+    e.preventDefault();submit.disabled=true;
+    try{
+      const id=await api('cc_create',{p_pin:pin,p_item:item.value});
+      const link=location.href.split('#')[0]+'#'+id;
+      const body=`[CC바리통운 놀이] 택배가 접수됐어요. 운송장 ${fmt(id)}\n배송 조회: ${link}`;
+      // 전화번호는 서버에 저장하지 않고 문자 앱에만 넘깁니다
+      admin({id,href:`sms:${phone.value.replace(/[^\d+]/g,'')}?&body=${encodeURIComponent(body)}`});
+    }catch(x){err.textContent=x.message;submit.disabled=false}
+  };
+  view.append(form);
+  if(sms)view.append(el('div',{className:'card'},el('div',{textContent:`접수 완료 ${fmt(sms.id)}`}),
+    el('a',{className:'btn pri',href:sms.href,textContent:'📩 고객에게 문자 보내기'})));
+  const box=el('div',{className:'card'},el('b',{textContent:'배송 목록'}));
+  view.append(box,el('button',{textContent:'← 고객 화면',onclick:()=>{pin='';customer()}}));
+  try{
+    const rows=await api('cc_list',{p_pin:pin});
+    if(mine!==screen)return;
+    rows.forEach(p=>box.append(el('button',{textContent:`${p.item} · ${p.status} · ${fmt(p.id)}`,onclick:()=>drive(p)})));
+  }catch(x){box.append(el('p',{textContent:x.message}))}
+}
+function drive(p){
+  reset();const mine=screen;
+  const info=el('p',{textContent:`${p.item} · ${p.status}`}),box=el('div',{id:'map',hidden:true});
+  let last=0,pos=null,done=false,queue=Promise.resolve();
+  const send=(status,lat,lng)=>queue=queue.then(()=>api('cc_update',{p_pin:pin,p_id:p.id,p_status:status,p_lat:lat,p_lng:lng})).catch(x=>{info.textContent=x.message});
+  const start=el('button',{className:'pri',textContent:'🚚 배송 시작 (내 GPS 공유)'});
+  start.onclick=()=>{
+    if(!navigator.geolocation){info.textContent='이 브라우저는 GPS를 지원하지 않아요.';return}
+    start.disabled=true;done=false;info.textContent='GPS 찾는 중…';
+    watch=navigator.geolocation.watchPosition(g=>{
+      if(done||mine!==screen)return;
+      pos=g.coords;box.hidden=false;showMap(box,pos.latitude,pos.longitude);
+      if(Date.now()-last<5000)return;
+      last=Date.now();info.textContent='위치 공유 중. 이 화면을 켜 두세요.';
+      send('배송중',pos.latitude,pos.longitude);
+    },()=>{info.textContent='위치 권한을 허용하고 휴대폰 GPS를 켜 주세요.';start.disabled=false;navigator.geolocation.clearWatch(watch);watch=null},{enableHighAccuracy:true});
+  };
+  const stop=async status=>{done=true;await send(status,null,null);if(mine===screen)admin()};
+  view.append(el('div',{className:'card'},el('div',{className:'num',textContent:fmt(p.id)}),info,box,start,
+    el('button',{textContent:'배송 완료 (위치 공유 끝)',onclick:()=>stop('배송완료')}),
+    el('button',{textContent:'← 목록 (위치 공유 중지)',onclick:()=>stop(p.status==='배송완료'?'배송완료':'접수')})));
+}
+
+// 숨김 버튼: 맨 위 회사 이름을 3초 안에 5번 누르기
+let taps=[];
+document.getElementById('logo').onclick=()=>{
+  const now=Date.now();taps=taps.filter(t=>now-t<3000).concat(now);
+  if(taps.length>=5){taps=[];login()}
+};
+const fromHash=()=>{const id=location.hash.slice(1);customer(/^\d{12}$/.test(id)?id:'')};
+window.addEventListener('hashchange',fromHash);
+fromHash();
+</script>
+</body>
+</html>
