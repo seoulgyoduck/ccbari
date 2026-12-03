@@ -44,6 +44,7 @@ function demo(fn,a){
   if(fn==='cc_list')out=Object.values(db).reverse();
   if(fn==='cc_create'){out=String(Math.floor(1e11+Math.random()*9e11));db[out]={id:out,item:a.p_item,status:'접수',lat:null,lng:null,updated_at:new Date().toISOString()}}
   if(fn==='cc_update'){const p=db[a.p_id];p.status=a.p_status;p.lat=a.p_lat;p.lng=a.p_lng;p.updated_at=new Date().toISOString()}
+  if(fn==='cc_delete')delete db[a.p_id];
   localStorage.setItem('ccbari',JSON.stringify(db));return out;
 }
 async function api(fn,args){
@@ -132,7 +133,18 @@ async function admin(sms){
   try{
     const rows=await api('cc_list',{p_pin:pin});
     if(mine!==screen)return;
-    rows.forEach(p=>box.append(el('button',{textContent:`${p.item} · ${p.status} · ${fmt(p.id)}`,onclick:()=>drive(p)})));
+    rows.forEach(p=>{
+      const del=el('button',{textContent:'삭제',style:'width:auto;color:#b91c1c;flex:none'});
+      const row=el('div',{style:'display:flex;gap:6px'},
+        el('button',{textContent:`${p.item} · ${p.status} · ${fmt(p.id)}`,onclick:()=>drive(p)}),del);
+      del.onclick=async()=>{
+        if(!confirm(`${p.item} (${fmt(p.id)}) 항목을 삭제할까요?`))return;
+        del.disabled=true;
+        try{await api('cc_delete',{p_pin:pin,p_id:p.id});row.remove()}
+        catch(x){del.disabled=false;alert(x.message)}
+      };
+      box.append(row);
+    });
   }catch(x){box.append(el('p',{textContent:x.message}))}
 }
 function drive(p){
